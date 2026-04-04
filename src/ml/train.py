@@ -81,6 +81,23 @@ def compute_metrics(eval_pred):
     return accuracy_metric.compute(predictions=predictions, references=labels)
 
 
+def load_history(path: str | Path) -> list[dict]:
+    """Load training history from JSON file. Returns empty list if file doesn't exist."""
+    path = Path(path)
+    if not path.exists():
+        return []
+    with open(path) as f:
+        return json.load(f)
+
+
+def save_history(history: list[dict], path: str | Path) -> None:
+    """Save training history to JSON file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(history, f, indent=2)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train rotary dial CNN")
     parser.add_argument(
@@ -96,6 +113,11 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate")
     parser.add_argument(
         "--test-size", type=float, default=0.2, help="Fraction for test split"
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume training from latest checkpoint in output-dir",
     )
     args = parser.parse_args()
 
@@ -139,7 +161,11 @@ def main() -> None:
     )
 
     print("Training...")
-    trainer.train()
+    if args.resume:
+        print("  Resuming from latest checkpoint...")
+        trainer.train(resume_from_checkpoint=True)
+    else:
+        trainer.train()
 
     print("\nFinal evaluation:")
     metrics = trainer.evaluate()
@@ -151,10 +177,10 @@ def main() -> None:
     torch.save(model.state_dict(), best_model_path)
     print(f"\nBest model saved to {best_model_path}")
 
-    # Save training history for plotting
+    # Append training history
     history_path = args.output_dir / "training_history.json"
-    with open(history_path, "w") as f:
-        json.dump(metrics_logger.history, f, indent=2)
+    existing_history = load_history(history_path) if args.resume else []
+    save_history(existing_history + metrics_logger.history, history_path)
     print(f"Training history saved to {history_path}")
 
 

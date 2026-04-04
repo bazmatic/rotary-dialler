@@ -21,7 +21,7 @@ def build_dataset(
     target_length: int = TARGET_LENGTH,
     sample_rate: int = SAMPLE_RATE,
     n_mels: int = 128,
-    augment_copies: int = 3,
+    augment_copies: int = 8,
 ) -> DatasetDict:
     """Build a HuggingFace DatasetDict from recorded WAV files.
 
