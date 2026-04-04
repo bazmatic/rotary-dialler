@@ -1,10 +1,11 @@
 import argparse
+import json
 from pathlib import Path
 
 import evaluate
 import numpy as np
 import torch
-from transformers import Trainer, TrainingArguments
+from transformers import Trainer, TrainingArguments, TrainerCallback
 
 from src.ml.dataset import build_dataset
 from src.ml.model import RotaryDialCNN
@@ -51,6 +52,25 @@ class RotaryDialTrainer(Trainer):
         if prediction_loss_only:
             return (loss, None, None)
         return (loss, logits, labels)
+
+
+class MetricsLogger(TrainerCallback):
+    """Collect per-epoch metrics for plotting."""
+
+    def __init__(self):
+        self.history = []
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if logs and "epoch" in logs:
+            entry = {"epoch": logs["epoch"]}
+            if "loss" in logs:
+                entry["train_loss"] = logs["loss"]
+            if "eval_loss" in logs:
+                entry["eval_loss"] = logs["eval_loss"]
+            if "eval_accuracy" in logs:
+                entry["eval_accuracy"] = logs["eval_accuracy"]
+            if len(entry) > 1:
+                self.history.append(entry)
 
 
 def compute_metrics(eval_pred):
@@ -106,6 +126,8 @@ def main() -> None:
         report_to="none",
     )
 
+    metrics_logger = MetricsLogger()
+
     trainer = RotaryDialTrainer(
         model=model,
         args=training_args,
@@ -113,6 +135,7 @@ def main() -> None:
         eval_dataset=ds["test"],
         data_collator=MelSpectrogramCollator(),
         compute_metrics=compute_metrics,
+        callbacks=[metrics_logger],
     )
 
     print("Training...")
@@ -127,6 +150,12 @@ def main() -> None:
     best_model_path = args.output_dir / "best_model.pt"
     torch.save(model.state_dict(), best_model_path)
     print(f"\nBest model saved to {best_model_path}")
+
+    # Save training history for plotting
+    history_path = args.output_dir / "training_history.json"
+    with open(history_path, "w") as f:
+        json.dump(metrics_logger.history, f, indent=2)
+    print(f"Training history saved to {history_path}")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 from datasets import Dataset, DatasetDict, ClassLabel, Features, Sequence, Value
 
-from src.audio.wav_io import load_wav
+from src.audio.wav_io import auto_trim, load_wav
 from src.ml.preprocessing import (
     audio_to_mel_spectrogram,
     augment_audio,
@@ -52,6 +52,9 @@ def build_dataset(
 
         for wav_path in sorted(digit_dir.glob("*.wav")):
             audio, sr = load_wav(wav_path)
+            audio = auto_trim(audio, threshold=0.005, pad_samples=1600)
+            if len(audio) == 0:
+                continue
             audio = normalize_audio(audio)
             audio = pad_or_trim_audio(audio, target_length)
 
