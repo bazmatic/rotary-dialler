@@ -39,6 +39,19 @@ class RotaryDialTrainer(Trainer):
         loss = torch.nn.functional.cross_entropy(logits, labels)
         return (loss, {"logits": logits}) if return_outputs else loss
 
+    def prediction_step(self, model, inputs, prediction_loss_only, ignore_keys=None):
+        inputs = self._prepare_inputs(inputs)
+        pixel_values = inputs["pixel_values"]
+        labels = inputs["labels"]
+
+        with torch.no_grad():
+            logits = model(pixel_values)
+            loss = torch.nn.functional.cross_entropy(logits, labels)
+
+        if prediction_loss_only:
+            return (loss, None, None)
+        return (loss, logits, labels)
+
 
 def compute_metrics(eval_pred):
     """Compute accuracy from predictions."""
