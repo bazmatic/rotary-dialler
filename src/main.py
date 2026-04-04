@@ -127,9 +127,86 @@ class RealtimeDialReader:
                 print(f"\n  >> Number dialled: {number_str}")
             print("\nStopped.")
 
+    def run_ml(self, model_path: str) -> None:
+        """Main recognition loop using ML backend."""
+        from src.ml.inference import RotaryDialClassifier
+
+        print("Loading ML model...")
+        classifier = RotaryDialClassifier(model_path=model_path)
+        print("Listening for rotary dial (ML backend)... (Ctrl+C to stop)")
+        print()
+
+        buffer_seconds = 3.0
+        max_buffer_samples = int(buffer_seconds * self.sample_rate)
+        audio_buffer = np.array([], dtype=np.float32)
+        digits: list[int] = []
+        last_activity_time = time.time()
+        silence_frames = 0
+        activity_frames = 0
+        digit_pending = False
+
+        try:
+            for chunk in self.capture.stream():
+                audio_buffer = np.concatenate([audio_buffer, chunk])
+                rms = np.sqrt(np.mean(chunk**2))
+
+                if rms > self.threshold:
+                    activity_frames += 1
+                    silence_frames = 0
+                    digit_pending = True
+                else:
+                    silence_frames += 1
+
+                # Digit complete: had activity, now silence for digit_timeout
+                silence_seconds = silence_frames * 0.05  # chunk_seconds
+                if digit_pending and silence_seconds > self.digit_timeout_seconds:
+                    # Classify the buffered audio
+                    digit, confidence = classifier.classify(audio_buffer)
+                    print(f"{digit}", end="", flush=True)
+                    digits.append(digit)
+                    last_activity_time = time.time()
+
+                    # Reset for next digit
+                    audio_buffer = np.array([], dtype=np.float32)
+                    digit_pending = False
+                    activity_frames = 0
+                    silence_frames = 0
+
+                # Number complete timeout
+                if (
+                    digits
+                    and time.time() - last_activity_time > self.number_timeout_seconds
+                ):
+                    number_str = "".join(str(d) for d in digits)
+                    print(f"\n  >> Number dialled: {number_str}")
+                    print()
+                    digits = []
+
+                # Keep buffer bounded
+                if len(audio_buffer) > max_buffer_samples:
+                    audio_buffer = audio_buffer[-max_buffer_samples:]
+
+        except KeyboardInterrupt:
+            if digits:
+                number_str = "".join(str(d) for d in digits)
+                print(f"\n  >> Number dialled: {number_str}")
+            print("\nStopped.")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Real-time rotary dial digit recognition")
+    parser.add_argument(
+        "--backend",
+        choices=["signal", "ml"],
+        default="signal",
+        help="Classification backend",
+    )
+    parser.add_argument(
+        "--model-path",
+        type=str,
+        default="models/rotary-cnn/best_model.pt",
+        help="Path to trained model (for --backend ml)",
+    )
     parser.add_argument(
         "--threshold",
         type=float,
@@ -164,4 +241,7 @@ def main() -> None:
     if args.calibrate:
         reader.calibrate()
 
-    reader.run()
+    if args.backend == "ml":
+        reader.run_ml(args.model_path)
+    else:
+        reader.run()
