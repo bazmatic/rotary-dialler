@@ -97,38 +97,39 @@ INDEX_HTML = """
         #feedback {
             margin-top: 1.5rem;
             display: none;
+            flex-direction: column;
+            align-items: center;
             gap: 0.5rem;
-            flex-wrap: wrap;
-            justify-content: center;
-            max-width: 500px;
         }
         #feedback.show { display: flex; }
         #feedback-label {
-            width: 100%;
-            text-align: center;
             font-size: 0.9rem;
             color: #888;
             margin-bottom: 0.3rem;
         }
+        .numpad {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 0.4rem;
+            width: 200px;
+        }
         .fb-btn {
-            padding: 0.5rem 1rem;
-            font-size: 1.1rem;
+            padding: 0.7rem;
+            font-size: 1.3rem;
             font-family: 'Courier New', monospace;
             background: #2a2a4e;
             color: #aaa;
             border: 1px solid #444;
-            border-radius: 4px;
+            border-radius: 6px;
             cursor: pointer;
-            min-width: 2.5rem;
+            text-align: center;
         }
         .fb-btn:hover { background: #3a3a5e; color: #fff; border-color: #666; }
-        .fb-btn.correct-btn { border-color: #00ff88; color: #00ff88; }
+        .fb-btn.correct-btn { border-color: #00ff88; color: #00ff88; grid-column: span 2; }
         .fb-btn.correct-btn:hover { background: #00ff88; color: #1a1a2e; }
         .fb-btn.bad-btn { border-color: #ff4444; color: #ff4444; }
         .fb-btn.bad-btn:hover { background: #ff4444; color: white; }
         #feedback-status {
-            width: 100%;
-            text-align: center;
             font-size: 0.8rem;
             color: #555;
             margin-top: 0.3rem;
@@ -162,18 +163,20 @@ INDEX_HTML = """
     <button id="record-btn">DIAL</button>
     <div id="feedback">
         <div id="feedback-label">What did you actually dial?</div>
-        <button class="fb-btn correct-btn" data-value="correct">Correct</button>
-        <button class="fb-btn" data-value="0">0</button>
-        <button class="fb-btn" data-value="1">1</button>
-        <button class="fb-btn" data-value="2">2</button>
-        <button class="fb-btn" data-value="3">3</button>
-        <button class="fb-btn" data-value="4">4</button>
-        <button class="fb-btn" data-value="5">5</button>
-        <button class="fb-btn" data-value="6">6</button>
-        <button class="fb-btn" data-value="7">7</button>
-        <button class="fb-btn" data-value="8">8</button>
-        <button class="fb-btn" data-value="9">9</button>
-        <button class="fb-btn bad-btn" data-value="bad">Bad data</button>
+        <div class="numpad">
+            <button class="fb-btn" data-value="1">1</button>
+            <button class="fb-btn" data-value="2">2</button>
+            <button class="fb-btn" data-value="3">3</button>
+            <button class="fb-btn" data-value="4">4</button>
+            <button class="fb-btn" data-value="5">5</button>
+            <button class="fb-btn" data-value="6">6</button>
+            <button class="fb-btn" data-value="7">7</button>
+            <button class="fb-btn" data-value="8">8</button>
+            <button class="fb-btn" data-value="9">9</button>
+            <button class="fb-btn correct-btn" data-value="correct">&#10003;</button>
+            <button class="fb-btn" data-value="0">0</button>
+            <button class="fb-btn bad-btn" data-value="bad">&#10007;</button>
+        </div>
         <div id="feedback-status"></div>
     </div>
     <button id="clear-btn">Clear</button>
