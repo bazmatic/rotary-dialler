@@ -55,14 +55,20 @@ class HuBERTClassifier:
     Args:
         model_path: Path to saved model weights (.pt file).
         sample_rate: Expected audio sample rate.
+        ensemble_runs: Number of noisy passes to average over.
+        noise_factor: Amplitude of noise added per ensemble run.
     """
 
     def __init__(
         self,
         model_path: str | Path = "models/rotary-hubert/best_model.pt",
         sample_rate: int = 16000,
+        ensemble_runs: int = 5,
+        noise_factor: float = 0.003,
     ):
         self.sample_rate = sample_rate
+        self.ensemble_runs = ensemble_runs
+        self.noise_factor = noise_factor
 
         from src.ml.hubert_model import RotaryDialHuBERT
         self.model = RotaryDialHuBERT(num_classes=10)
@@ -70,15 +76,30 @@ class HuBERTClassifier:
         self.model.eval()
 
     def classify(self, audio: np.ndarray) -> tuple[int, float]:
-        """Classify a single audio clip."""
+        """Classify a single audio clip using ensemble averaging.
+
+        Runs the model multiple times with slight noise perturbations
+        and averages the softmax probabilities for a more robust prediction.
+        """
         audio = normalize_audio(audio)
         audio = pad_or_trim_audio(audio, TARGET_LENGTH)
 
-        tensor = torch.tensor(audio, dtype=torch.float32).unsqueeze(0)
+        avg_probs = torch.zeros(10)
 
         with torch.no_grad():
-            logits = self.model(tensor)
-            probs = torch.softmax(logits, dim=-1)
-            confidence, predicted = probs.max(dim=-1)
+            for i in range(self.ensemble_runs):
+                if i == 0:
+                    noisy = audio
+                else:
+                    noise = np.random.default_rng().normal(0, self.noise_factor, len(audio)).astype(np.float32)
+                    noisy = audio + noise
+
+                tensor = torch.tensor(noisy, dtype=torch.float32).unsqueeze(0)
+                logits = self.model(tensor)
+                probs = torch.softmax(logits, dim=-1).squeeze(0)
+                avg_probs += probs
+
+        avg_probs /= self.ensemble_runs
+        confidence, predicted = avg_probs.max(dim=0)
 
         return predicted.item(), confidence.item()
