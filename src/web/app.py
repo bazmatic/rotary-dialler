@@ -1,13 +1,11 @@
-"""Web app for real-time rotary dial digit recognition."""
-
-import threading
-import time
+"""Web app for rotary dial digit recognition — button-triggered recording."""
 
 import numpy as np
 from flask import Flask, jsonify, render_template_string
 
 from src.audio.capture import AudioCapture
-from src.ml.inference import RotaryDialClassifier
+from src.audio.wav_io import auto_trim
+from src.ml.inference import HuBERTClassifier, RotaryDialClassifier
 
 INDEX_HTML = """
 <!DOCTYPE html>
@@ -25,6 +23,7 @@ INDEX_HTML = """
             align-items: center;
             justify-content: center;
             min-height: 100vh;
+            user-select: none;
         }
         h1 {
             font-size: 1.5rem;
@@ -38,7 +37,7 @@ INDEX_HTML = """
             font-weight: bold;
             color: #00ff88;
             text-shadow: 0 0 40px rgba(0, 255, 136, 0.3);
-            transition: all 0.15s ease;
+            transition: all 0.3s ease;
             line-height: 1;
             min-height: 22rem;
             display: flex;
@@ -49,26 +48,66 @@ INDEX_HTML = """
             color: #335544;
             text-shadow: none;
         }
+        #current-digit.recording {
+            color: #ff4444;
+            text-shadow: 0 0 40px rgba(255, 68, 68, 0.3);
+        }
         #number-display {
             font-size: 3rem;
             color: #ffaa00;
-            margin-top: 2rem;
+            margin-top: 1rem;
             letter-spacing: 0.2em;
             min-height: 4rem;
         }
         #confidence {
             font-size: 1rem;
             color: #666;
-            margin-top: 1rem;
+            margin-top: 0.5rem;
+            min-height: 1.5rem;
         }
-        #status {
+        #record-btn {
+            margin-top: 2rem;
+            padding: 1rem 3rem;
+            font-size: 1.5rem;
+            font-family: 'Courier New', monospace;
+            background: #2a2a4e;
+            color: #00ff88;
+            border: 2px solid #00ff88;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            letter-spacing: 0.1em;
+        }
+        #record-btn:hover {
+            background: #3a3a5e;
+        }
+        #record-btn:active, #record-btn.active {
+            background: #ff4444;
+            border-color: #ff4444;
+            color: white;
+        }
+        #record-btn:disabled {
+            opacity: 0.3;
+            cursor: not-allowed;
+        }
+        #clear-btn {
+            margin-top: 1rem;
+            padding: 0.5rem 1.5rem;
+            font-size: 0.9rem;
+            font-family: 'Courier New', monospace;
+            background: transparent;
+            color: #555;
+            border: 1px solid #333;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        #clear-btn:hover { color: #888; border-color: #555; }
+        #hint {
             position: fixed;
             bottom: 1rem;
             font-size: 0.8rem;
             color: #444;
         }
-        #status.listening { color: #00ff88; }
-        #status.error { color: #ff4444; }
     </style>
 </head>
 <body>
@@ -76,143 +115,110 @@ INDEX_HTML = """
     <div id="current-digit" class="fade">-</div>
     <div id="number-display"></div>
     <div id="confidence"></div>
-    <div id="status">Connecting...</div>
+    <button id="record-btn">DIAL</button>
+    <button id="clear-btn">Clear</button>
+    <div id="hint">Click DIAL (or press Space), then dial a digit on the phone</div>
 
     <script>
         const digitEl = document.getElementById('current-digit');
         const numberEl = document.getElementById('number-display');
         const confEl = document.getElementById('confidence');
-        const statusEl = document.getElementById('status');
+        const btn = document.getElementById('record-btn');
+        const clearBtn = document.getElementById('clear-btn');
 
         let currentNumber = '';
-        let fadeTimeout = null;
-        let numberTimeout = null;
+        let recording = false;
 
-        async function poll() {
+        async function record() {
+            if (recording) return;
+            recording = true;
+
+            btn.disabled = true;
+            btn.classList.add('active');
+            btn.textContent = 'LISTENING...';
+            digitEl.textContent = '...';
+            digitEl.className = 'recording';
+            confEl.textContent = '';
+
             try {
-                const resp = await fetch('/api/state');
+                const resp = await fetch('/api/record', { method: 'POST' });
                 const data = await resp.json();
 
-                statusEl.textContent = 'Listening...';
-                statusEl.className = 'listening';
+                digitEl.textContent = data.digit;
+                digitEl.className = '';
+                confEl.textContent = (data.confidence * 100).toFixed(0) + '% confidence';
 
-                if (data.new_digit !== null) {
-                    // New digit detected
-                    digitEl.textContent = data.new_digit;
-                    digitEl.className = '';
-                    confEl.textContent = (data.confidence * 100).toFixed(0) + '% confidence';
-
-                    currentNumber += data.new_digit;
-                    numberEl.textContent = currentNumber;
-
-                    // Fade the big digit after 2s
-                    clearTimeout(fadeTimeout);
-                    fadeTimeout = setTimeout(() => {
-                        digitEl.className = 'fade';
-                        confEl.textContent = '';
-                    }, 2000);
-
-                    // Clear number after 4s of no activity
-                    clearTimeout(numberTimeout);
-                    numberTimeout = setTimeout(() => {
-                        currentNumber = '';
-                        numberEl.textContent = '';
-                    }, 4000);
-                }
+                currentNumber += data.digit;
+                numberEl.textContent = currentNumber;
             } catch (e) {
-                statusEl.textContent = 'Connection lost';
-                statusEl.className = 'error';
+                digitEl.textContent = '?';
+                digitEl.className = 'fade';
+                confEl.textContent = 'Error';
             }
-            setTimeout(poll, 200);
+
+            btn.disabled = false;
+            btn.classList.remove('active');
+            btn.textContent = 'DIAL';
+            recording = false;
         }
 
-        poll();
+        btn.addEventListener('click', record);
+
+        clearBtn.addEventListener('click', () => {
+            currentNumber = '';
+            numberEl.textContent = '';
+            digitEl.textContent = '-';
+            digitEl.className = 'fade';
+            confEl.textContent = '';
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' && !recording) {
+                e.preventDefault();
+                record();
+            }
+        });
     </script>
 </body>
 </html>
 """
 
 
-class DialListener:
-    """Background thread that listens for rotary dial sounds and classifies them."""
-
-    def __init__(self, model_path: str, threshold: float = 0.01, digit_timeout: float = 0.5):
-        self.classifier = RotaryDialClassifier(model_path=model_path)
-        self.capture = AudioCapture(sample_rate=16000, chunk_seconds=0.05)
-        self.threshold = threshold
-        self.digit_timeout = digit_timeout
-
-        self._latest_digit: int | None = None
-        self._latest_confidence: float = 0.0
-        self._consumed = True
-        self._lock = threading.Lock()
-        self._running = False
-
-    def start(self) -> None:
-        self._running = True
-        thread = threading.Thread(target=self._listen_loop, daemon=True)
-        thread.start()
-
-    def stop(self) -> None:
-        self._running = False
-
-    def get_new_digit(self) -> tuple[int | None, float]:
-        """Get the latest digit if not yet consumed. Returns (digit, confidence) or (None, 0)."""
-        with self._lock:
-            if self._consumed:
-                return None, 0.0
-            self._consumed = True
-            return self._latest_digit, self._latest_confidence
-
-    def _listen_loop(self) -> None:
-        audio_buffer = np.array([], dtype=np.float32)
-        silence_frames = 0
-        digit_pending = False
-        max_buffer = int(3.0 * 16000)
-
-        for chunk in self.capture.stream():
-            if not self._running:
-                break
-
-            audio_buffer = np.concatenate([audio_buffer, chunk])
-            rms = np.sqrt(np.mean(chunk**2))
-
-            if rms > self.threshold:
-                silence_frames = 0
-                digit_pending = True
-            else:
-                silence_frames += 1
-
-            silence_seconds = silence_frames * 0.05
-            if digit_pending and silence_seconds > self.digit_timeout:
-                digit, confidence = self.classifier.classify(audio_buffer)
-                with self._lock:
-                    self._latest_digit = digit
-                    self._latest_confidence = confidence
-                    self._consumed = False
-
-                audio_buffer = np.array([], dtype=np.float32)
-                digit_pending = False
-                silence_frames = 0
-
-            if len(audio_buffer) > max_buffer:
-                audio_buffer = audio_buffer[-max_buffer:]
-
-
-def create_app(model_path: str = "models/rotary-cnn/best_model.pt", threshold: float = 0.01) -> Flask:
+def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: str = "cnn", record_seconds: float = 3.0, debug: bool = False) -> Flask:
     app = Flask(__name__)
-    listener = DialListener(model_path=model_path, threshold=threshold)
-    listener.start()
+
+    if model_type == "hubert":
+        classifier = HuBERTClassifier(model_path=model_path)
+    else:
+        classifier = RotaryDialClassifier(model_path=model_path)
+    capture = AudioCapture(sample_rate=16000)
 
     @app.route("/")
     def index():
         return render_template_string(INDEX_HTML)
 
-    @app.route("/api/state")
-    def state():
-        digit, confidence = listener.get_new_digit()
+    @app.route("/api/record", methods=["POST"])
+    def record():
+        audio = capture.record(record_seconds)
+        trimmed = auto_trim(audio, threshold=0.005, pad_samples=1600)
+
+        if len(trimmed) == 0:
+            trimmed = audio  # fallback to untrimmed if trim removes everything
+
+        if debug:
+            from src.audio.wav_io import save_wav
+            import time
+            debug_path = f"data/debug/live_{int(time.time())}.wav"
+            save_wav(debug_path, trimmed, 16000)
+            print(f"  DEBUG: saved {debug_path} ({len(trimmed)/16000:.2f}s)")
+
+        digit, confidence = classifier.classify(trimmed)
+
+        if debug:
+            print(f"  DEBUG: predicted={digit} confidence={confidence:.2f}")
+
         return jsonify({
-            "new_digit": digit,
+            "digit": digit,
             "confidence": round(confidence, 3),
         })
 
@@ -224,14 +230,30 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Rotary dial web app")
     parser.add_argument(
-        "--model-path", type=str, default="models/rotary-cnn/best_model.pt",
-        help="Path to trained model",
+        "--model-type", choices=["cnn", "hubert"], default="cnn",
+        help="Model backend (cnn or hubert)",
     )
-    parser.add_argument("--port", type=int, default=5000, help="Port to serve on")
-    parser.add_argument("--threshold", type=float, default=0.01, help="Audio activity threshold")
+    parser.add_argument(
+        "--model-path", type=str, default=None,
+        help="Path to trained model (auto-detected from model-type if not set)",
+    )
+    parser.add_argument("--port", type=int, default=8080, help="Port to serve on")
+    parser.add_argument("--record-seconds", type=float, default=3.0, help="Recording duration per digit")
+    parser.add_argument("--debug", action="store_true", help="Save live audio clips to data/debug/")
     args = parser.parse_args()
 
-    app = create_app(model_path=args.model_path, threshold=args.threshold)
+    if args.model_path is None:
+        args.model_path = {
+            "cnn": "models/rotary-cnn/best_model.pt",
+            "hubert": "models/rotary-hubert/best_model.pt",
+        }[args.model_type]
+
+    import logging
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+
+    app = create_app(model_path=args.model_path, model_type=args.model_type, record_seconds=args.record_seconds, debug=args.debug)
+    if args.debug:
+        print("DEBUG MODE: saving live clips to data/debug/")
     print(f"\nOpen http://localhost:{args.port} in your browser")
     app.run(host="0.0.0.0", port=args.port, debug=False)
 
