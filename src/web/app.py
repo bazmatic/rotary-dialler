@@ -424,15 +424,15 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
         # Smooth the energy curve to find broad valleys between digits
         smoothed = uniform_filter1d(rms, size=15)  # ~0.75s smoothing window
 
-        # Trim leading/trailing silence
+        # Trim leading/trailing silence — keep generous padding
         ambient = np.median(rms)
-        active_threshold = max(ambient * 2.0, 0.003)
+        active_threshold = max(ambient * 1.5, 0.002)
         active_frames = np.where(rms > active_threshold)[0]
         if len(active_frames) == 0:
             return []
 
-        active_start = max(0, active_frames[0] - 5)
-        active_end = min(num_frames, active_frames[-1] + 5)
+        active_start = max(0, active_frames[0] - 10)
+        active_end = min(num_frames, active_frames[-1] + 10)
         smoothed_active = smoothed[active_start:active_end]
 
         if len(smoothed_active) < 10:
@@ -441,8 +441,9 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
         # Find valleys in the smoothed energy — these are gaps between digits
         # Invert to find valleys as peaks
         inverted = -smoothed_active
-        # Minimum distance between digits: ~1s (20 frames at 50ms)
-        peaks, _ = find_peaks(inverted, distance=20, prominence=0.001)
+        # Minimum distance between digits: ~1.5s (30 frames at 50ms)
+        # Higher prominence = only split at deeper valleys (less over-splitting)
+        peaks, _ = find_peaks(inverted, distance=30, prominence=0.002)
 
         if debug:
             print(f"  Segmenter: {active_end - active_start} active frames, {len(peaks)} split points")
