@@ -442,11 +442,18 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
         # Invert to find valleys as peaks
         inverted = -smoothed_active
         # Minimum distance between digits: ~1.5s (30 frames at 50ms)
-        # Higher prominence = only split at deeper valleys (less over-splitting)
-        peaks, _ = find_peaks(inverted, distance=30, prominence=0.002)
+        peaks, properties = find_peaks(inverted, distance=30, prominence=0.002)
+
+        # Filter: only keep valleys where the energy drops below a threshold
+        # Real inter-digit gaps have very low energy (~0.001), while
+        # within-digit pauses stay higher (~0.007+)
+        energy_cutoff = max(ambient * 4.0, 0.002)
+        filtered_peaks = [p for p in peaks if smoothed_active[p] < energy_cutoff]
 
         if debug:
-            print(f"  Segmenter: {active_end - active_start} active frames, {len(peaks)} split points")
+            print(f"  Segmenter: {active_end - active_start} active frames, {len(peaks)} raw splits, {len(filtered_peaks)} after energy filter (cutoff={energy_cutoff:.5f})")
+
+        peaks = filtered_peaks
             for p in peaks:
                 print(f"    valley at {(active_start + p) * 0.05:.1f}s (energy={smoothed_active[p]:.5f})")
 
@@ -560,7 +567,7 @@ def main() -> None:
     parser.add_argument("--model-type", choices=["cnn", "hubert"], default="cnn", help="Model backend")
     parser.add_argument("--model-path", type=str, default=None, help="Path to trained model")
     parser.add_argument("--port", type=int, default=8080, help="Port to serve on")
-    parser.add_argument("--record-seconds", type=float, default=3.0, help="Recording duration per digit")
+    parser.add_argument("--record-seconds", type=float, default=4.0, help="Recording duration per digit")
     parser.add_argument("--debug", action="store_true", help="Log predictions to console")
     args = parser.parse_args()
 
