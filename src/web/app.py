@@ -403,65 +403,78 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
     def segment_and_classify(audio: np.ndarray, sample_rate: int = 16000) -> list[dict]:
         """Segment a long recording into individual digits and classify each.
 
-        Uses energy-based segmentation: find active regions separated by silence gaps.
-        Each active region is one digit.
+        Uses smoothed energy valleys to find split points between digits.
+        The rotary mechanism is noisy throughout, so we look for relative
+        quiet moments rather than absolute silence.
         """
-        # Compute RMS in 50ms frames
-        frame_size = int(0.05 * sample_rate)
+        from scipy.ndimage import uniform_filter1d
+        from scipy.signal import find_peaks
+
+        frame_size = int(0.05 * sample_rate)  # 50ms frames
         num_frames = len(audio) // frame_size
         if num_frames == 0:
             return []
 
+        # Compute RMS per frame
         rms = np.array([
             np.sqrt(np.mean(audio[i * frame_size : (i + 1) * frame_size] ** 2))
             for i in range(num_frames)
         ])
 
-        # Threshold: 3x the median (ambient noise level)
-        threshold = max(np.median(rms) * 3.0, 0.005)
-        active = rms > threshold
+        # Smooth the energy curve to find broad valleys between digits
+        smoothed = uniform_filter1d(rms, size=15)  # ~0.75s smoothing window
 
-        if not np.any(active):
+        # Trim leading/trailing silence
+        ambient = np.median(rms)
+        active_threshold = max(ambient * 2.0, 0.003)
+        active_frames = np.where(rms > active_threshold)[0]
+        if len(active_frames) == 0:
             return []
 
-        # Find contiguous active regions, merging gaps < 1.5 seconds (30 frames)
-        # This keeps a full dial action together
-        merge_gap = 30  # 1.5s at 50ms frames
-        regions = []
-        in_region = False
-        start = 0
-        silence_count = 0
+        active_start = max(0, active_frames[0] - 5)
+        active_end = min(num_frames, active_frames[-1] + 5)
+        smoothed_active = smoothed[active_start:active_end]
 
-        for i, is_active in enumerate(active):
-            if is_active:
-                if not in_region:
-                    start = i
-                    in_region = True
-                silence_count = 0
-            elif in_region:
-                silence_count += 1
-                if silence_count >= merge_gap:
-                    end = i - silence_count
-                    regions.append((start, end))
-                    in_region = False
-                    silence_count = 0
+        if len(smoothed_active) < 10:
+            return []
 
-        if in_region:
-            regions.append((start, num_frames))
+        # Find valleys in the smoothed energy — these are gaps between digits
+        # Invert to find valleys as peaks
+        inverted = -smoothed_active
+        # Minimum distance between digits: ~1s (20 frames at 50ms)
+        peaks, _ = find_peaks(inverted, distance=20, prominence=0.001)
 
-        # Classify each region
+        if debug:
+            print(f"  Segmenter: {active_end - active_start} active frames, {len(peaks)} split points")
+            for p in peaks:
+                print(f"    valley at {(active_start + p) * 0.05:.1f}s (energy={smoothed_active[p]:.5f})")
+
+        # Split at valleys
+        split_points = [0] + list(peaks) + [len(smoothed_active)]
+
         results = []
-        for start_frame, end_frame in regions:
-            start_sample = max(0, (start_frame - 5) * frame_size)  # small padding
-            end_sample = min(len(audio), (end_frame + 5) * frame_size)
+        for i in range(len(split_points) - 1):
+            seg_start = active_start + split_points[i]
+            seg_end = active_start + split_points[i + 1]
+
+            # Skip very short segments (< 0.5s)
+            if (seg_end - seg_start) < 10:
+                continue
+
+            start_sample = seg_start * frame_size
+            end_sample = min(len(audio), seg_end * frame_size)
             segment = audio[start_sample:end_sample]
 
-            digit, confidence = classifier.classify(segment)
+            trimmed = auto_trim(segment, threshold=0.003, pad_samples=1600)
+            if len(trimmed) == 0:
+                trimmed = segment
+
+            digit, confidence = classifier.classify(trimmed)
             record_id = str(int(time.time() * 1000))
-            pending_recordings[record_id] = segment
+            pending_recordings[record_id] = trimmed
 
             if debug:
-                print(f"  [segment] {start_frame*0.05:.1f}-{end_frame*0.05:.1f}s -> digit={digit} conf={confidence:.2f}")
+                print(f"  [segment] {seg_start*0.05:.1f}-{seg_end*0.05:.1f}s -> digit={digit} conf={confidence:.2f}")
 
             results.append({
                 "digit": digit,
