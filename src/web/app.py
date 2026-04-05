@@ -172,7 +172,7 @@ INDEX_HTML = """
         <div id="feedback-status"></div>
     </div>
     <button id="clear-btn">Clear</button>
-    <div id="hint">Single: click DIAL per digit | Phone Number: click once, dial all digits, click to stop</div>
+    <div id="hint">Single: click DIAL per digit | Phone Number: START, dial all digits, then STOP</div>
 
     <script>
         const digitEl = document.getElementById('current-digit');
@@ -195,7 +195,7 @@ INDEX_HTML = """
 
         // Mode switching
         modeSingle.addEventListener('click', () => {
-            if (autoListening) stopAuto();
+            if (autoListening) stopSession();
             mode = 'single';
             modeSingle.classList.add('active');
             modeAuto.classList.remove('active');
@@ -233,51 +233,52 @@ INDEX_HTML = """
             busy = false;
         }
 
-        // Auto mode: start/stop continuous listening
-        async function startAuto() {
+        // Auto mode: record entire session then segment
+        async function startSession() {
             autoListening = true;
             actionBtn.textContent = 'STOP';
             actionBtn.classList.add('listening');
             feedbackEl.classList.remove('show');
-
-            // Calibrate: measure ambient noise for 1 second
-            digitEl.textContent = '...';
+            digitEl.textContent = '-';
             digitEl.className = 'recording';
-            confEl.textContent = 'Calibrating...';
+            confEl.textContent = 'Dial the full number at your own pace...';
+            currentNumber = '';
+            numberEl.textContent = '';
 
             try {
-                await fetch('/api/calibrate', { method: 'POST' });
-                await fetch('/api/auto-start', { method: 'POST' });
-                confEl.textContent = 'Listening... dial away!';
-                digitEl.textContent = '-';
-                digitEl.className = 'fade';
+                await fetch('/api/session-start', { method: 'POST' });
             } catch(e) {}
-
-            // Poll for new digits
-            pollTimer = setInterval(async () => {
-                if (!autoListening) return;
-                try {
-                    const resp = await fetch('/api/auto-state');
-                    const data = await resp.json();
-                    if (data.digit !== null) {
-                        showResult(data);
-                    }
-                    if (data.status === 'recording') {
-                        digitEl.textContent = '...';
-                        digitEl.className = 'recording';
-                    }
-                } catch(e) {}
-            }, 200);
         }
 
-        function stopAuto() {
+        async function stopSession() {
             autoListening = false;
-            if (pollTimer) clearInterval(pollTimer);
-            pollTimer = null;
             actionBtn.textContent = 'START';
             actionBtn.classList.remove('listening');
-            fetch('/api/auto-stop', { method: 'POST' });
-            confEl.textContent = '';
+            digitEl.textContent = '...';
+            confEl.textContent = 'Processing...';
+
+            try {
+                const resp = await fetch('/api/session-stop', { method: 'POST' });
+                const data = await resp.json();
+
+                if (data.number) {
+                    currentNumber = data.number;
+                    numberEl.textContent = currentNumber;
+                    digitEl.textContent = data.number;
+                    digitEl.className = '';
+                    confEl.textContent = data.digits.map(d =>
+                        d.digit + ' (' + (d.confidence * 100).toFixed(0) + '%)'
+                    ).join('  ');
+                } else {
+                    digitEl.textContent = '-';
+                    digitEl.className = 'fade';
+                    confEl.textContent = 'No digits detected';
+                }
+            } catch(e) {
+                digitEl.textContent = '?';
+                digitEl.className = 'fade';
+                confEl.textContent = 'Error';
+            }
         }
 
         function showResult(data) {
@@ -294,8 +295,8 @@ INDEX_HTML = """
             if (mode === 'single') {
                 recordSingle();
             } else {
-                if (autoListening) stopAuto();
-                else startAuto();
+                if (autoListening) stopSession();
+                else startSession();
             }
         });
 
@@ -361,72 +362,19 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
 
     pending_recordings: dict[str, np.ndarray] = {}
 
-    # Auto-listen state
-    auto_state = {
-        "running": False,
+    # Session recording state
+    session_state = {
+        "recording": False,
         "thread": None,
-        "threshold": 0.02,
-        "latest": None,  # {"digit": int, "confidence": float, "record_id": str, "status": str}
+        "audio_chunks": [],
     }
 
-    def auto_listen_loop():
-        RECORD_SECONDS = 2.5
-        record_chunks = int(RECORD_SECONDS / 0.05)
-        COOLDOWN_SECONDS = 1.0
-        cooldown_chunks = int(COOLDOWN_SECONDS / 0.05)
-
-        state = "idle"
-        audio_buffer = np.array([], dtype=np.float32)
-        chunk_count = 0
-        threshold = auto_state["threshold"]
-
+    def session_record_loop():
+        """Continuously capture audio chunks while session is recording."""
         for chunk in capture.stream():
-            if not auto_state["running"]:
+            if not session_state["recording"]:
                 break
-
-            rms = np.sqrt(np.mean(chunk**2))
-
-            if state == "idle":
-                if rms > threshold:
-                    state = "recording"
-                    audio_buffer = np.array([], dtype=np.float32)
-                    chunk_count = 0
-                    auto_state["latest"] = {"digit": None, "confidence": 0, "record_id": None, "status": "recording"}
-
-            if state == "recording":
-                audio_buffer = np.concatenate([audio_buffer, chunk])
-                chunk_count += 1
-
-                if chunk_count >= record_chunks:
-                    trimmed = auto_trim(audio_buffer, threshold=0.005, pad_samples=1600)
-                    if len(trimmed) == 0:
-                        trimmed = audio_buffer
-
-                    digit, confidence = classifier.classify(trimmed)
-                    record_id = str(int(time.time() * 1000))
-                    pending_recordings[record_id] = trimmed
-
-                    if len(pending_recordings) > 50:
-                        oldest = list(pending_recordings.keys())[0]
-                        del pending_recordings[oldest]
-
-                    auto_state["latest"] = {
-                        "digit": digit,
-                        "confidence": round(confidence, 3),
-                        "record_id": record_id,
-                        "status": "detected",
-                    }
-
-                    if debug:
-                        print(f"  [auto] predicted={digit} confidence={confidence:.2f}")
-
-                    state = "cooldown"
-                    chunk_count = 0
-
-            elif state == "cooldown":
-                chunk_count += 1
-                if chunk_count >= cooldown_chunks:
-                    state = "idle"
+            session_state["audio_chunks"].append(chunk)
 
     @app.route("/")
     def index():
@@ -452,39 +400,117 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
 
         return jsonify({"digit": digit, "confidence": round(confidence, 3), "record_id": record_id})
 
-    @app.route("/api/calibrate", methods=["POST"])
-    def calibrate():
-        """Record 1 second of ambient noise and set threshold above it."""
-        audio = capture.record(1.0)
-        ambient_rms = np.sqrt(np.mean(audio**2))
-        auto_state["threshold"] = ambient_rms * 3.0
-        if debug:
-            print(f"  Calibrated: ambient={ambient_rms:.5f} threshold={auto_state['threshold']:.5f}")
-        return jsonify({"threshold": round(auto_state["threshold"], 5)})
+    def segment_and_classify(audio: np.ndarray, sample_rate: int = 16000) -> list[dict]:
+        """Segment a long recording into individual digits and classify each.
 
-    @app.route("/api/auto-state")
-    def get_auto_state():
-        latest = auto_state.get("latest")
-        if latest and latest.get("status") == "detected":
-            auto_state["latest"]["status"] = "consumed"
-            return jsonify(latest)
-        status = "recording" if latest and latest.get("status") == "recording" else "idle"
-        return jsonify({"digit": None, "confidence": 0, "record_id": None, "status": status})
+        Uses energy-based segmentation: find active regions separated by silence gaps.
+        Each active region is one digit.
+        """
+        # Compute RMS in 50ms frames
+        frame_size = int(0.05 * sample_rate)
+        num_frames = len(audio) // frame_size
+        if num_frames == 0:
+            return []
 
-    @app.route("/api/auto-stop", methods=["POST"])
-    def auto_stop():
-        auto_state["running"] = False
-        return jsonify({"status": "stopped"})
+        rms = np.array([
+            np.sqrt(np.mean(audio[i * frame_size : (i + 1) * frame_size] ** 2))
+            for i in range(num_frames)
+        ])
 
-    @app.route("/api/auto-start", methods=["POST"])
-    def auto_start():
-        if not auto_state["running"]:
-            auto_state["running"] = True
-            auto_state["latest"] = None
-            t = threading.Thread(target=auto_listen_loop, daemon=True)
+        # Threshold: 3x the median (ambient noise level)
+        threshold = max(np.median(rms) * 3.0, 0.005)
+        active = rms > threshold
+
+        if not np.any(active):
+            return []
+
+        # Find contiguous active regions, merging gaps < 1.5 seconds (30 frames)
+        # This keeps a full dial action together
+        merge_gap = 30  # 1.5s at 50ms frames
+        regions = []
+        in_region = False
+        start = 0
+        silence_count = 0
+
+        for i, is_active in enumerate(active):
+            if is_active:
+                if not in_region:
+                    start = i
+                    in_region = True
+                silence_count = 0
+            elif in_region:
+                silence_count += 1
+                if silence_count >= merge_gap:
+                    end = i - silence_count
+                    regions.append((start, end))
+                    in_region = False
+                    silence_count = 0
+
+        if in_region:
+            regions.append((start, num_frames))
+
+        # Classify each region
+        results = []
+        for start_frame, end_frame in regions:
+            start_sample = max(0, (start_frame - 5) * frame_size)  # small padding
+            end_sample = min(len(audio), (end_frame + 5) * frame_size)
+            segment = audio[start_sample:end_sample]
+
+            digit, confidence = classifier.classify(segment)
+            record_id = str(int(time.time() * 1000))
+            pending_recordings[record_id] = segment
+
+            if debug:
+                print(f"  [segment] {start_frame*0.05:.1f}-{end_frame*0.05:.1f}s -> digit={digit} conf={confidence:.2f}")
+
+            results.append({
+                "digit": digit,
+                "confidence": round(confidence, 3),
+                "record_id": record_id,
+            })
+
+        # Keep pending_recordings bounded
+        while len(pending_recordings) > 50:
+            oldest = list(pending_recordings.keys())[0]
+            del pending_recordings[oldest]
+
+        return results
+
+    @app.route("/api/session-start", methods=["POST"])
+    def session_start():
+        if not session_state["recording"]:
+            session_state["recording"] = True
+            session_state["audio_chunks"] = []
+            t = threading.Thread(target=session_record_loop, daemon=True)
             t.start()
-            auto_state["thread"] = t
-        return jsonify({"status": "started"})
+            session_state["thread"] = t
+            if debug:
+                print("  Session recording started")
+        return jsonify({"status": "recording"})
+
+    @app.route("/api/session-stop", methods=["POST"])
+    def session_stop():
+        session_state["recording"] = False
+        # Wait briefly for thread to finish
+        if session_state["thread"]:
+            session_state["thread"].join(timeout=1.0)
+
+        if not session_state["audio_chunks"]:
+            return jsonify({"digits": [], "number": ""})
+
+        audio = np.concatenate(session_state["audio_chunks"])
+        session_state["audio_chunks"] = []
+
+        if debug:
+            print(f"  Session stopped: {len(audio)/16000:.1f}s recorded")
+
+        results = segment_and_classify(audio)
+        number = "".join(str(r["digit"]) for r in results)
+
+        if debug:
+            print(f"  Number dialled: {number}")
+
+        return jsonify({"digits": results, "number": number})
 
     @app.route("/api/feedback", methods=["POST"])
     def feedback():
