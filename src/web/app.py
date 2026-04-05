@@ -371,10 +371,11 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
 
     def session_record_loop():
         """Continuously capture audio chunks while session is recording."""
+        session_state["mic_ready"] = True
         for chunk in capture.stream():
+            session_state["audio_chunks"].append(chunk)
             if not session_state["recording"]:
                 break
-            session_state["audio_chunks"].append(chunk)
 
     @app.route("/")
     def index():
@@ -454,6 +455,7 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
             print(f"  Segmenter: {active_end - active_start} active frames, {len(peaks)} raw splits, {len(filtered_peaks)} after energy filter (cutoff={energy_cutoff:.5f})")
 
         peaks = filtered_peaks
+        if debug:
             for p in peaks:
                 print(f"    valley at {(active_start + p) * 0.05:.1f}s (energy={smoothed_active[p]:.5f})")
 
@@ -501,10 +503,16 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
     def session_start():
         if not session_state["recording"]:
             session_state["recording"] = True
+            session_state["mic_ready"] = False
             session_state["audio_chunks"] = []
             t = threading.Thread(target=session_record_loop, daemon=True)
             t.start()
             session_state["thread"] = t
+            # Wait for mic to actually be capturing before responding
+            for _ in range(100):  # up to 0.5s
+                if session_state["mic_ready"]:
+                    break
+                time.sleep(0.005)
             if debug:
                 print("  Session recording started")
         return jsonify({"status": "recording"})
