@@ -63,7 +63,7 @@ class HuBERTClassifier:
         self,
         model_path: str | Path = "models/rotary-hubert/best_model.pt",
         sample_rate: int = 16000,
-        ensemble_runs: int = 5,
+        ensemble_runs: int = 10,
         noise_factor: float = 0.003,
     ):
         self.sample_rate = sample_rate

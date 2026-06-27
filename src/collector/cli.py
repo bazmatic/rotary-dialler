@@ -46,10 +46,14 @@ class DataCollector:
         return counts
 
     def guided_sequence(self, samples_per_digit: int = 20) -> list[int]:
-        """Generate a guided recording sequence."""
+        """Generate a guided recording sequence.
+
+        Cycles through 0-9 repeatedly rather than grouping by digit,
+        so background noise doesn't correlate with any particular digit.
+        """
         sequence = []
-        for digit in range(10):
-            sequence.extend([digit] * samples_per_digit)
+        for _ in range(samples_per_digit):
+            sequence.extend(range(10))
         return sequence
 
     def print_status(self) -> None:

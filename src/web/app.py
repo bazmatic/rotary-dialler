@@ -448,11 +448,15 @@ def create_app(model_path: str = "models/rotary-cnn/best_model.pt", model_type: 
         # Filter: only keep valleys where the energy drops below a threshold
         # Real inter-digit gaps have very low energy (~0.001), while
         # within-digit pauses stay higher (~0.007+)
-        energy_cutoff = max(ambient * 4.0, 0.002)
+        energy_cutoff = max(ambient * 1.5, 0.002)
         filtered_peaks = [p for p in peaks if smoothed_active[p] < energy_cutoff]
 
         if debug:
-            print(f"  Segmenter: {active_end - active_start} active frames, {len(peaks)} raw splits, {len(filtered_peaks)} after energy filter (cutoff={energy_cutoff:.5f})")
+            print(f"  Segmenter: ambient={ambient:.5f} cutoff={energy_cutoff:.5f}")
+            print(f"  Segmenter: {active_end - active_start} active frames, {len(peaks)} raw splits, {len(filtered_peaks)} after energy filter")
+            for p in peaks:
+                marker = "KEEP" if smoothed_active[p] < energy_cutoff else "DROP"
+                print(f"    {marker} valley at {(active_start + p) * 0.05:.1f}s (energy={smoothed_active[p]:.5f})")
 
         peaks = filtered_peaks
         if debug:

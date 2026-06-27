@@ -4,7 +4,7 @@
 
 python -c "from src.ml.train import main; main()" \
     --data-dir data/raw \
-    --epochs "${2:-250}" \
     --batch-size 8 \
     --lr 0.0005 \
+    --epochs 250 \
     "$@"

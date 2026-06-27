@@ -53,7 +53,8 @@ class TestDataCollector:
     def test_guided_sequence(self, tmp_path):
         collector = DataCollector(data_dir=tmp_path, sample_rate=SAMPLE_RATE)
         sequence = collector.guided_sequence(samples_per_digit=2)
-        # Should produce each digit twice: [0, 0, 1, 1, 2, 2, ..., 9, 9]
+        # Should cycle through 0-9 twice: [0, 1, 2, ..., 9, 0, 1, 2, ..., 9]
         assert len(sequence) == 20
+        assert sequence == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
         for digit in range(10):
             assert sequence.count(digit) == 2
